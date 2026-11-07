@@ -1,5 +1,7 @@
 package ace.actually.sableinbottle.ship;
 
+import com.simibubi.create.AllBlocks;
+import com.simibubi.create.content.decoration.copycat.CopycatBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -108,12 +110,50 @@ public final class ShipStructureDecoder {
 
         if (blocks.isEmpty()) return null;
 
+        applyCopycatMaterials(chunks, blocks);
+
         // The plot stores geometry in the sublevel's body frame; the pose orientation
         // maps it to the world frame the player saw before bottling. Without this the
         // preview shows the raw plot frame, which can be upside down (verified against
         // saved bottles whose pose is a 180 degree flip). Snapping to the nearest cube
         // rotation keeps every block on the integer lattice.
         return applyPoseOrientation(blocks, shipTag.getCompound("pose").getCompound("orientation"));
+    }
+
+    /**
+     * Create camouflage (copycat) blocks keep their fill in the block entity's
+     * {@code Material} compound; the chunk palette only ever holds the empty
+     * frame. Plot serialization writes those entities under
+     * {@code block_entities}, so the preview reads them here and swaps the
+     * frame for the real material before pose/culling. Empty copycats keep
+     * their frame. Addons that reuse Create's copycat block entity follow the
+     * same NBT layout.
+     */
+    private static void applyCopycatMaterials(CompoundTag chunks, Map<BlockPos, BlockState> blocks) {
+        for (String chunkKey : chunks.getAllKeys()) {
+            ListTag blockEntities = chunks.getCompound(chunkKey).getList("block_entities", Tag.TAG_COMPOUND);
+            for (int i = 0; i < blockEntities.size(); i++) {
+                CompoundTag blockEntity = blockEntities.getCompound(i);
+                if (!blockEntity.contains("Material", Tag.TAG_COMPOUND)) continue;
+
+                BlockState material = BlockState.CODEC
+                    .parse(NbtOps.INSTANCE, blockEntity.getCompound("Material"))
+                    .result()
+                    .orElse(null);
+                if (material == null || material.isAir()) continue;
+                if (AllBlocks.COPYCAT_BASE.has(material)) continue;
+
+                BlockPos pos = new BlockPos(
+                    blockEntity.getInt("x"),
+                    blockEntity.getInt("y"),
+                    blockEntity.getInt("z")
+                );
+                BlockState existing = blocks.get(pos);
+                if (existing != null && existing.getBlock() instanceof CopycatBlock) {
+                    blocks.put(pos, material);
+                }
+            }
+        }
     }
 
     /** Shifts blocks so their minimum corner sits at the origin. */
