@@ -1,4 +1,5 @@
 {
+  "gui.sableinbottle.rotate": "Rotate %s°",
   "itemGroup.sableinbottle.main": "Sable in Bottle",
   "item.sableinbottle.ship_in_a_bottle": "Ship in a Bottle",
   "block.sableinbottle.bottle": "Bottled Ship",

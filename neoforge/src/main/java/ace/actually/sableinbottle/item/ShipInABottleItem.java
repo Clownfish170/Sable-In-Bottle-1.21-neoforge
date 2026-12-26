@@ -1,9 +1,11 @@
 package ace.actually.sableinbottle.item;
 
 import ace.actually.sableinbottle.ModBlocks;
+import ace.actually.sableinbottle.ship.ReleaseGuard;
 import ace.actually.sableinbottle.blocks.ShipInBottleBlock;
 import ace.actually.sableinbottle.blocks.entity.ShipInBottleBlockEntity;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
+import com.simibubi.create.content.contraptions.bearing.ClockworkBearingBlockEntity;
 import com.simibubi.create.content.contraptions.bearing.MechanicalBearingBlockEntity;
 import com.simibubi.create.content.contraptions.piston.LinearActuatorBlockEntity;
 import dev.ryanhcode.sable.Sable;
@@ -45,6 +47,7 @@ import java.util.List;
 import java.util.Set;
 
 public class ShipInABottleItem extends Item {
+
     public ShipInABottleItem(Properties properties) {
         super(properties.stacksTo(1));
     }
@@ -129,28 +132,37 @@ public class ShipInABottleItem extends Item {
      * the nearest quarter turn, so the restored structure always lands on the grid.
      */
     private static void shutdownRunningContraptions(ServerSubLevel subLevel) {
-        ServerLevelPlot plot = subLevel.getPlot();
-
-        // Block-entity side: disassembling through the controller also resets its
-        // Running/Angle state, so the bottled ship cannot be saved half-assembled.
-        for (PlotChunkHolder holder : plot.getLoadedChunks()) {
-            LevelChunk chunk = holder.getChunk();
-            for (BlockEntity blockEntity : List.copyOf(chunk.getBlockEntities().values())) {
-                if (blockEntity instanceof MechanicalBearingBlockEntity bearing) {
-                    if (bearing.isRunning() || bearing.getMovedContraption() != null) {
-                        bearing.disassemble();
-                    }
-                } else if (blockEntity instanceof LinearActuatorBlockEntity actuator && actuator.running) {
-                    actuator.disassemble();
+        forEachPlotBlockEntity(subLevel, blockEntity -> {
+            if (blockEntity instanceof MechanicalBearingBlockEntity bearing) {
+                if (bearing.isRunning() || bearing.getMovedContraption() != null) {
+                    bearing.disassemble();
                 }
+            } else if (blockEntity instanceof ClockworkBearingBlockEntity clockwork && clockwork.isRunning()) {
+                clockwork.disassemble();
+            } else if (blockEntity instanceof LinearActuatorBlockEntity actuator && actuator.running) {
+                actuator.disassemble();
             }
-        }
+        });
 
         // Anything whose controller this mod does not know about is disassembled
         // straight from the entity, so its blocks still make it into the capture.
+        ServerLevelPlot plot = subLevel.getPlot();
         for (KinematicContraption contraption : List.copyOf(plot.getContraptions())) {
             if (contraption instanceof AbstractContraptionEntity entity && entity.isAlive()) {
                 entity.disassemble();
+            }
+        }
+    }
+
+    private interface BlockEntityVisitor {
+        void accept(BlockEntity blockEntity);
+    }
+
+    private static void forEachPlotBlockEntity(ServerSubLevel subLevel, BlockEntityVisitor visitor) {
+        for (PlotChunkHolder holder : subLevel.getPlot().getLoadedChunks()) {
+            LevelChunk chunk = holder.getChunk();
+            for (BlockEntity blockEntity : List.copyOf(chunk.getBlockEntities().values())) {
+                visitor.accept(blockEntity);
             }
         }
     }
@@ -183,6 +195,12 @@ public class ShipInABottleItem extends Item {
             player.sendSystemMessage(Component.translatable("text.sableinbottle.invalid_ship"));
             return InteractionResult.PASS;
         }
+
+        forEachPlotBlockEntity(subLevel, blockEntity -> {
+            if (blockEntity instanceof ReleaseGuard guard) {
+                guard.sableinbottle$guardRelease();
+            }
+        });
 
         stack.remove(DataComponents.CUSTOM_DATA);
         player.sendSystemMessage(Component.translatable("text.sableinbottle.ship_released"));

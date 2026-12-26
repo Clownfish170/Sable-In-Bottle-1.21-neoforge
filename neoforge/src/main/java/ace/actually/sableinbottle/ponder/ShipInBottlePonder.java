@@ -2,12 +2,14 @@ package ace.actually.sableinbottle.ponder;
 
 import ace.actually.sableinbottle.ModItems;
 import ace.actually.sableinbottle.ship.ShipStructureDecoder;
+import ace.actually.sableinbottle.ship.ShipStructureDecoder.DecodedStructure;
 import ace.actually.sableinbottle.SableInBottle;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import net.createmod.catnip.math.Pointing;
 import net.createmod.ponder.api.PonderPalette;
 import net.createmod.ponder.api.element.ElementLink;
@@ -19,11 +21,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -90,18 +94,24 @@ public class ShipInBottlePonder {
         int[] limit = previewLimit();
 
         Map<BlockPos, BlockState> structure;
+        Map<BlockPos, BlockState> materials = Map.of();
+        Map<BlockPos, CompoundTag> previewEntities = Map.of();
         boolean oversized = false;
 
-        Map<BlockPos, BlockState> saved = decodeSavedStructure();
+        DecodedStructure saved = decodeSavedStructure();
         if (saved == null) {
             structure = demoShip();
         } else {
-            Map<BlockPos, BlockState> normalized = ShipStructureDecoder.normalize(saved);
+            BlockPos delta = ShipStructureDecoder.normalizeDelta(saved.blocks().keySet());
+            Map<BlockPos, BlockState> normalized = ShipStructureDecoder.offsetMap(saved.blocks(), delta);
+            materials = ShipStructureDecoder.offsetMap(saved.materials(), delta);
             BlockPos size = maxSize(normalized.keySet());
             if (size.getX() < limit[0] - 1 && size.getY() < limit[1] - 1 && size.getZ() < limit[2] - 1) {
                 structure = normalized;
+                previewEntities = ShipStructureDecoder.offsetMap(saved.previewEntities(), delta);
             } else {
                 structure = demoShip();
+                materials = Map.of();
                 oversized = true;
             }
         }
@@ -132,7 +142,9 @@ public class ShipInBottlePonder {
         int originX = Math.round(plateSize / 2f + 1 - w / 2f);
         int originZ = Math.round(plateSize / 2f + 1 - d / 2f);
         BlockPos origin = new BlockPos(originX, 1, originZ);
-        Map<BlockPos, BlockState> blocks = offset(structure, origin);
+        Map<BlockPos, BlockState> blocks = ShipStructureDecoder.offsetMap(structure, origin);
+        materials = ShipStructureDecoder.offsetMap(materials, origin);
+        previewEntities = ShipStructureDecoder.offsetMap(previewEntities, origin);
         Selection sel = selectionOf(util, blocks.keySet());
 
         Vec3 center = centerOf(blocks.keySet());
@@ -170,6 +182,8 @@ public class ShipInBottlePonder {
         for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
             scene.world().setBlock(entry.getKey(), entry.getValue(), false);
         }
+        applyCopycatMaterials(scene, materials);
+        applyPreviewEntities(scene, previewEntities);
         scene.idle(4);
         ElementLink<WorldSectionElement> linkA = scene.world().showIndependentSection(sel, Direction.DOWN);
         scene.idle(18);
@@ -209,6 +223,8 @@ public class ShipInBottlePonder {
         for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
             scene.world().setBlock(entry.getKey(), entry.getValue(), false);
         }
+        applyCopycatMaterials(scene, materials);
+        applyPreviewEntities(scene, previewEntities);
         ElementLink<WorldSectionElement> linkB = scene.world().showIndependentSection(sel, Direction.DOWN);
         scene.idle(25);
         scene.overlay().showOutline(PonderPalette.WHITE, new Object(), sel, 60);
@@ -228,10 +244,62 @@ public class ShipInBottlePonder {
     // ------------------------------------------------------------------
 
     /**
-     * Decodes the block data of the ship saved in the hovered bottle. Returns the
-     * blocks in plot-local coordinates, or null when there is nothing to show.
+     * Writes Create copycat fill materials onto the already-placed wrappers so
+     * the ponder world keeps panel/step shapes while showing the real texture.
      */
-    private static Map<BlockPos, BlockState> decodeSavedStructure() {
+    private static void applyCopycatMaterials(SceneBuilder scene, Map<BlockPos, BlockState> materials) {
+        if (materials.isEmpty()) return;
+        // Keep the model input independent of lazy block entity creation in Ponder.
+        scene.addInstruction(s -> {
+            ((BottlePreviewMaterials) s.getWorld()).sableinbottle$setMaterials(materials);
+        });
+        for (Map.Entry<BlockPos, BlockState> entry : materials.entrySet()) {
+            BlockState material = entry.getValue();
+            BlockPos pos = entry.getKey();
+            scene.world().modifyBlockEntity(pos, SmartBlockEntity.class, be -> {
+                // setMaterial copies the orientation of adjacent matching panels.
+                // Restore the exact saved state as Create would on a client update.
+                CompoundTag data = new CompoundTag();
+                data.put("Material", NbtUtils.writeBlockState(material));
+                // Ponder only marks entities loaded from its schematic as virtual.
+                be.markVirtual();
+                be.readClient(data, be.getLevel().registryAccess());
+                be.getPersistentData().putBoolean("sableinbottle.preview", true);
+            });
+        }
+    }
+
+    private static void applyPreviewEntities(SceneBuilder scene, Map<BlockPos, CompoundTag> previewEntities) {
+        previewEntities.forEach((pos, saved) -> scene.world().modifyBlockEntity(pos, BlockEntity.class, be -> {
+            if (be.getLevel() == null) return;
+            var tag = saved.copy();
+            tag.putInt("x", pos.getX());
+            tag.putInt("y", pos.getY());
+            tag.putInt("z", pos.getZ());
+            try {
+                var registries = be.getLevel().registryAccess();
+                if (tag.contains("material_data") && be instanceof SmartBlockEntity smart) {
+                    smart.markVirtual();
+                    smart.readClient(tag, registries);
+                    smart.getPersistentData().putBoolean("sableinbottle.preview", true);
+                    return;
+                }
+                be.loadWithComponents(tag, registries);
+                // Mekanism's client renderer also consumes the compact sync data.
+                be.handleUpdateTag(be.getUpdateTag(registries), registries);
+            } catch (RuntimeException ex) {
+                SableInBottle.LOGGER.warn("Could not restore block entity preview at {}", pos, ex);
+            }
+            be.getPersistentData().putBoolean("sableinbottle.preview", true);
+        }));
+    }
+
+    /**
+     * Decodes the block data of the ship saved in the hovered bottle. Returns
+     * wrappers plus copycat materials in plot-local coordinates, or null when
+     * there is nothing to show.
+     */
+    private static DecodedStructure decodeSavedStructure() {
         ItemStack stack = lastHoveredBottle;
         if (stack.isEmpty() || !stack.is(ModItems.SHIP_IN_A_BOTTLE.get())) return null;
 
@@ -244,15 +312,7 @@ public class ShipInBottlePonder {
         var level = Minecraft.getInstance().level;
         if (level == null) return null;
 
-        return ShipStructureDecoder.decode(tag.getCompound("ship"), level.getMinSection());
-    }
-
-    private static Map<BlockPos, BlockState> offset(Map<BlockPos, BlockState> blocks, BlockPos delta) {
-        Map<BlockPos, BlockState> out = new LinkedHashMap<>();
-        for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
-            out.put(entry.getKey().offset(delta), entry.getValue());
-        }
-        return out;
+        return ShipStructureDecoder.decodeFull(tag.getCompound("ship"), level.getMinSection());
     }
 
     private static BlockPos minOf(Iterable<BlockPos> positions) {

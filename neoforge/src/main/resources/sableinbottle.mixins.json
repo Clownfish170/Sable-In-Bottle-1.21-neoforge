@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "ace.actually.sableinbottle.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["ReleasedControllerMixin", "ReleasedMotorMixin", "ReleasedElectricMotorMixin"],
+  "client": ["BottlePonderLevelMixin"]
+}

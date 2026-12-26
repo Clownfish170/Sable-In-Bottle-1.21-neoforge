@@ -1,0 +1,15 @@
+{
+  "parent": "minecraft:recipes/root",
+  "criteria": {
+    "has_mechanism": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": { "items": [{ "items": "simulated:gyroscopic_mechanism" }] }
+    },
+    "has_the_recipe": {
+      "trigger": "minecraft:recipe_unlocked",
+      "conditions": { "recipe": "sableinbottle:ship_in_a_bottle" }
+    }
+  },
+  "requirements": [["has_mechanism", "has_the_recipe"]],
+  "rewards": { "recipes": ["sableinbottle:ship_in_a_bottle"] }
+}

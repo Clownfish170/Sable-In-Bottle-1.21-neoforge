@@ -3,6 +3,7 @@ package ace.actually.sableinbottle.blocks.entity;
 import ace.actually.sableinbottle.ModBlockEntities;
 import ace.actually.sableinbottle.ModItems;
 import ace.actually.sableinbottle.ship.ShipStructureDecoder;
+import ace.actually.sableinbottle.ship.ShipStructureDecoder.DecodedStructure;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -17,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.core.HolderLookup;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -29,7 +31,7 @@ public class ShipInBottleBlockEntity extends BlockEntity {
     private CompoundTag shipTag;
 
     /** Lazily decoded client preview; invalidated whenever the tag changes. */
-    private Map<BlockPos, BlockState> decodedShip;
+    private DecodedStructure decodedShip;
     private boolean decodeAttempted;
 
     public ShipInBottleBlockEntity(BlockPos pos, BlockState state) {
@@ -53,42 +55,61 @@ public class ShipInBottleBlockEntity extends BlockEntity {
     }
 
     /**
-     * Plot-local blocks of the stored ship, normalized to the origin and with the
-     * pose orientation applied. Decoded once per tag change on the render thread;
-     * blocks fully buried behind opaque neighbours are dropped since they can
-     * never be seen through the glass. Returns null when the bottle is empty or
-     * the data cannot be decoded.
+     * Plot-local blocks and copycat materials of the stored ship, normalized to
+     * the origin and with the pose orientation applied. Decoded once per tag
+     * change on the render thread; blocks fully buried behind opaque neighbours
+     * are dropped since they can never be seen through the glass. Returns null
+     * when the bottle is empty or the data cannot be decoded.
      */
     @Nullable
-    public Map<BlockPos, BlockState> getDecodedShip() {
+    public DecodedStructure getDecodedShip() {
         if (!decodeAttempted && hasShip() && level != null) {
             decodeAttempted = true;
-            Map<BlockPos, BlockState> decoded =
-                ShipStructureDecoder.decode(shipTag, level.getMinSection());
+            DecodedStructure decoded =
+                ShipStructureDecoder.decodeFull(shipTag, level.getMinSection());
             if (decoded != null) {
-                decoded = ShipStructureDecoder.normalize(decoded);
-                decodedShip = decoded.isEmpty() ? null : cullBuried(decoded);
+                BlockPos delta = ShipStructureDecoder.normalizeDelta(decoded.blocks().keySet());
+                Map<BlockPos, BlockState> blocks =
+                    ShipStructureDecoder.offsetMap(decoded.blocks(), delta);
+                Map<BlockPos, BlockState> materials =
+                    ShipStructureDecoder.offsetMap(decoded.materials(), delta);
+                DecodedStructure culled = cullBuried(new DecodedStructure(blocks, materials));
+                decodedShip = culled.blocks().isEmpty() ? null : culled;
             }
         }
         return decodedShip;
     }
 
-    /** Drops blocks whose six neighbours are all present and opaque. */
-    private static Map<BlockPos, BlockState> cullBuried(Map<BlockPos, BlockState> blocks) {
-        Map<BlockPos, BlockState> visible = new java.util.LinkedHashMap<>();
-        for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
+    /**
+     * Drops blocks whose six neighbours are all present and opaque, and any
+     * copycat material that belonged to a culled wrapper.
+     */
+    private static DecodedStructure cullBuried(DecodedStructure structure) {
+        Map<BlockPos, BlockState> visible = new LinkedHashMap<>();
+        Map<BlockPos, BlockState> materials = structure.materials();
+        for (Map.Entry<BlockPos, BlockState> entry : structure.blocks().entrySet()) {
             BlockPos pos = entry.getKey();
             boolean buried = true;
             for (Direction direction : Direction.values()) {
-                BlockState neighbour = blocks.get(pos.relative(direction));
+                BlockState neighbour = structure.blocks().get(pos.relative(direction));
                 if (neighbour == null || !neighbour.canOcclude()) {
                     buried = false;
                     break;
                 }
             }
-            if (!buried) visible.put(pos, entry.getValue());
+            if (buried) continue;
+            visible.put(pos, entry.getValue());
         }
-        return visible;
+        if (visible.size() == structure.blocks().size()) {
+            return structure;
+        }
+        Map<BlockPos, BlockState> keptMaterials = new LinkedHashMap<>();
+        for (Map.Entry<BlockPos, BlockState> entry : materials.entrySet()) {
+            if (visible.containsKey(entry.getKey())) {
+                keptMaterials.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return new DecodedStructure(visible, keptMaterials);
     }
 
     /** The bottle item matching this block entity (empty bottle when no ship). */

@@ -4,10 +4,12 @@ import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.decoration.copycat.CopycatBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
+import org.jetbrains.annotations.Nullable;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -27,6 +29,22 @@ import java.util.Map;
  */
 public final class ShipStructureDecoder {
 
+    /**
+     * Plot-local blocks plus Create copycat fill materials keyed by the
+     * copycat's own position. The palette keeps the wrapper (panel/step shape);
+     * materials are injected at render time so the thin panel geometry is
+     * preserved instead of swapping in a full material cube.
+     */
+    public record DecodedStructure(
+        Map<BlockPos, BlockState> blocks,
+        Map<BlockPos, BlockState> materials,
+        Map<BlockPos, CompoundTag> previewEntities
+    ) {
+        public DecodedStructure(Map<BlockPos, BlockState> blocks, Map<BlockPos, BlockState> materials) {
+            this(blocks, materials, Map.of());
+        }
+    }
+
     private ShipStructureDecoder() {
     }
 
@@ -37,9 +55,10 @@ public final class ShipStructureDecoder {
      *
      * @param shipTag    the {@code ship} compound ({@code plot} + {@code pose})
      * @param minSection section Y index corresponding to section key 0
-     * @return decoded blocks, or null when the tag holds nothing displayable
+     * @return decoded blocks and copycat materials, or null when nothing displayable
      */
-    public static Map<BlockPos, BlockState> decode(CompoundTag shipTag, int minSection) {
+    @Nullable
+    public static DecodedStructure decodeFull(CompoundTag shipTag, int minSection) {
         CompoundTag chunks = shipTag.getCompound("plot").getCompound("chunks");
         if (chunks.isEmpty()) return null;
 
@@ -82,7 +101,7 @@ public final class ShipStructureDecoder {
 
                     long[] dataLongs = bits == 0 ? null : blockStates.getLongArray("data");
                     int perLong = bits == 0 ? 1 : 64 / bits;
-                    if (bits > 0 && (dataLongs == null || dataLongs.length < 4096 / perLong)) continue;
+                    if (bits > 0 && dataLongs.length < (4096 + perLong - 1) / perLong) continue;
 
                     for (int i = 0; i < 4096; i++) {
                         int paletteIndex;
@@ -110,30 +129,66 @@ public final class ShipStructureDecoder {
 
         if (blocks.isEmpty()) return null;
 
-        applyCopycatMaterials(chunks, blocks);
+        int[] rotation = poseRotation(shipTag.getCompound("pose").getCompound("orientation"));
+        Map<BlockPos, CompoundTag> previewEntities = new HashMap<>();
+        Map<BlockPos, BlockState> materials = collectPreviewData(chunks, blocks, previewEntities, rotation);
+        return new DecodedStructure(
+            applyPoseOrientation(blocks, rotation),
+            applyPoseOrientation(materials, rotation), previewEntities
+        );
+    }
 
-        // The plot stores geometry in the sublevel's body frame; the pose orientation
-        // maps it to the world frame the player saw before bottling. Without this the
-        // preview shows the raw plot frame, which can be upside down (verified against
-        // saved bottles whose pose is a 180 degree flip). Snapping to the nearest cube
-        // rotation keeps every block on the integer lattice.
-        return applyPoseOrientation(blocks, shipTag.getCompound("pose").getCompound("orientation"));
+    /** Blocks-only view for callers that do not need copycat materials. */
+    @Nullable
+    public static Map<BlockPos, BlockState> decode(CompoundTag shipTag, int minSection) {
+        DecodedStructure full = decodeFull(shipTag, minSection);
+        return full == null ? null : full.blocks();
     }
 
     /**
      * Create camouflage (copycat) blocks keep their fill in the block entity's
      * {@code Material} compound; the chunk palette only ever holds the empty
-     * frame. Plot serialization writes those entities under
-     * {@code block_entities}, so the preview reads them here and swaps the
-     * frame for the real material before pose/culling. Empty copycats keep
-     * their frame. Addons that reuse Create's copycat block entity follow the
-     * same NBT layout.
+     * wrapper. Plot serialization writes those entities under
+     * {@code block_entities}. Materials are collected beside the wrapper blocks
+     * (not swapped in) so panel/step shapes stay correct at render time.
+     *
+     * <p>Sable stores chunk keys in plot-local coordinates but serializes block
+     * entities with the LevelChunk's global x/z, so the entity position is
+     * remapped onto the local grid via the owning chunk key before lookup.
      */
-    private static void applyCopycatMaterials(CompoundTag chunks, Map<BlockPos, BlockState> blocks) {
+    private static Map<BlockPos, BlockState> collectPreviewData(
+        CompoundTag chunks, Map<BlockPos, BlockState> blocks,
+        Map<BlockPos, CompoundTag> previewEntities, int[] rotation
+    ) {
+        Map<BlockPos, BlockState> materials = new HashMap<>();
         for (String chunkKey : chunks.getAllKeys()) {
+            long packed = Long.parseLong(chunkKey);
+            int chunkX = ChunkPos.getX(packed);
+            int chunkZ = ChunkPos.getZ(packed);
+
             ListTag blockEntities = chunks.getCompound(chunkKey).getList("block_entities", Tag.TAG_COMPOUND);
             for (int i = 0; i < blockEntities.size(); i++) {
                 CompoundTag blockEntity = blockEntities.getCompound(i);
+                BlockPos pos = new BlockPos(
+                    chunkX * 16 + Math.floorMod(blockEntity.getInt("x"), 16),
+                    blockEntity.getInt("y"),
+                    chunkZ * 16 + Math.floorMod(blockEntity.getInt("z"), 16)
+                );
+                BlockState existing = blocks.get(pos);
+                if (existing == null) continue;
+                var id = BuiltInRegistries.BLOCK.getKey(existing.getBlock());
+                if (id.getNamespace().equals("mekanism") && id.getPath().endsWith("_energy_cube")) {
+                    previewEntities.put(rotatedPosition(pos, rotation), blockEntity);
+                    continue;
+                }
+                // Copycats+ has independent single- and multi-material block entities.
+                boolean copycat = existing.getBlock() instanceof CopycatBlock
+                    || id.getNamespace().equals("copycats") || id.getPath().contains("copycat");
+                if (!copycat) continue;
+                if (blockEntity.contains("material_data", Tag.TAG_COMPOUND)) {
+                    previewEntities.put(rotatedPosition(pos, rotation), blockEntity);
+                    continue;
+                }
                 if (!blockEntity.contains("Material", Tag.TAG_COMPOUND)) continue;
 
                 BlockState material = BlockState.CODEC
@@ -143,28 +198,33 @@ public final class ShipStructureDecoder {
                 if (material == null || material.isAir()) continue;
                 if (AllBlocks.COPYCAT_BASE.has(material)) continue;
 
-                BlockPos pos = new BlockPos(
-                    blockEntity.getInt("x"),
-                    blockEntity.getInt("y"),
-                    blockEntity.getInt("z")
-                );
-                BlockState existing = blocks.get(pos);
-                if (existing != null && existing.getBlock() instanceof CopycatBlock) {
-                    blocks.put(pos, material);
-                }
+                materials.put(pos, material);
             }
         }
+        return materials;
     }
 
-    /** Shifts blocks so their minimum corner sits at the origin. */
+    /** Shifts the minimum corner to the origin. */
     public static Map<BlockPos, BlockState> normalize(Map<BlockPos, BlockState> blocks) {
-        BlockPos min = minOf(blocks.keySet());
-        Map<BlockPos, BlockState> out = new LinkedHashMap<>();
-        BlockPos delta = new BlockPos(-min.getX(), -min.getY(), -min.getZ());
-        for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
+        return offsetMap(blocks, normalizeDelta(blocks.keySet()));
+    }
+
+    /** Offsets a side map (e.g. materials) by the same delta used for blocks. */
+    public static <T> Map<BlockPos, T> offsetMap(
+        Map<BlockPos, T> map, BlockPos delta
+    ) {
+        if (map.isEmpty()) return map;
+        Map<BlockPos, T> out = new LinkedHashMap<>();
+        for (Map.Entry<BlockPos, T> entry : map.entrySet()) {
             out.put(entry.getKey().offset(delta), entry.getValue());
         }
         return out;
+    }
+
+    /** Delta that moves {@code keys} so their minimum corner is the origin. */
+    public static BlockPos normalizeDelta(Iterable<BlockPos> keys) {
+        BlockPos min = minOf(keys);
+        return new BlockPos(-min.getX(), -min.getY(), -min.getZ());
     }
 
     public static BlockPos minOf(Iterable<BlockPos> positions) {
@@ -261,17 +321,15 @@ public final class ShipStructureDecoder {
      * by the closest axis-aligned cube rotation so the result stays a valid block grid.
      * Missing or degenerate orientations leave the blocks untouched.
      */
-    private static Map<BlockPos, BlockState> applyPoseOrientation(
-        Map<BlockPos, BlockState> blocks, CompoundTag orientation
-    ) {
-        if (orientation.isEmpty()) return blocks;
+    private static int[] poseRotation(CompoundTag orientation) {
+        if (orientation.isEmpty()) return ROT_IDENTITY;
 
         double x = orientation.getDouble("x");
         double y = orientation.getDouble("y");
         double z = orientation.getDouble("z");
         double w = orientation.getDouble("w");
         double len = Math.sqrt(x * x + y * y + z * z + w * w);
-        if (len < 1.0E-6) return blocks;
+        if (len < 1.0E-6) return ROT_IDENTITY;
         x /= len;
         y /= len;
         z /= len;
@@ -294,15 +352,21 @@ public final class ShipStructureDecoder {
             }
         }
 
-        Map<BlockPos, BlockState> out = new LinkedHashMap<>();
-        for (Map.Entry<BlockPos, BlockState> entry : blocks.entrySet()) {
-            BlockPos p = entry.getKey();
-            out.put(new BlockPos(
+        return best;
+    }
+
+    private static BlockPos rotatedPosition(BlockPos p, int[] best) {
+        return new BlockPos(
                 best[0] * p.getX() + best[1] * p.getY() + best[2] * p.getZ(),
                 best[3] * p.getX() + best[4] * p.getY() + best[5] * p.getZ(),
                 best[6] * p.getX() + best[7] * p.getY() + best[8] * p.getZ()
-            ), rotateState(entry.getValue(), best));
-        }
+        );
+    }
+
+    private static Map<BlockPos, BlockState> applyPoseOrientation(Map<BlockPos, BlockState> blocks, int[] best) {
+        if (isIdentity(best)) return blocks;
+        Map<BlockPos, BlockState> out = new LinkedHashMap<>();
+        blocks.forEach((p, state) -> out.put(rotatedPosition(p, best), rotateState(state, best)));
         return out;
     }
 

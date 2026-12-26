@@ -40,6 +40,9 @@ side = "BOTH"
 [[dependencies.${mod_id}]]
 modId = "aeronautics_bundled"
 type = "required"
-versionRange = "[${create_aeronautics_version},)"
+versionRange = ""
 ordering = "NONE"
 side = "BOTH"
+
+[[mixins]]
+config = "sableinbottle.mixins.json"

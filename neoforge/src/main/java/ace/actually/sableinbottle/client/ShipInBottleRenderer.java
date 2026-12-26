@@ -3,10 +3,13 @@ package ace.actually.sableinbottle.client;
 import ace.actually.sableinbottle.blocks.ShipInBottleBlock;
 import ace.actually.sableinbottle.blocks.entity.ShipInBottleBlockEntity;
 import ace.actually.sableinbottle.ship.ShipStructureDecoder;
+import ace.actually.sableinbottle.ship.ShipStructureDecoder.DecodedStructure;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
+import com.simibubi.create.content.decoration.copycat.CopycatModel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
@@ -24,7 +27,9 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.util.RandomSource;
+import net.neoforged.neoforge.client.model.data.ModelData;
 
 import java.util.Map;
 
@@ -33,11 +38,12 @@ import java.util.Map;
  * down to fit the glass cavity. Empty bottles render nothing beyond the bottle
  * model itself, so filled and empty bottles are told apart at a glance.
  *
- * <p>Blocks are drawn through {@code renderBatched} against a lightweight view of
+ * <p>Blocks are drawn through the block model renderer against a lightweight view of
  * the structure so faces hidden behind opaque neighbours are culled; light is
  * sampled from the bottle's own position, so the miniature is lit like the glass
- * around it. The structure is decoded once per tag change and cached in the
- * block entity.
+ * around it. Create copycat wrappers keep their panel/step geometry; the fill
+ * material is supplied through {@link ModelData} so Create's model bakes the
+ * material texture onto the thin shape instead of a full cube.
  */
 public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlockEntity> {
 
@@ -81,12 +87,12 @@ public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlo
         int packedLight,
         int packedOverlay
     ) {
-        Map<BlockPos, BlockState> structure = bottle.getDecodedShip();
-        if (structure == null || structure.isEmpty()) return;
+        DecodedStructure structure = bottle.getDecodedShip();
+        if (structure == null || structure.blocks().isEmpty()) return;
         Level level = Minecraft.getInstance().level;
         if (level == null) return;
 
-        BlockPos span = ShipStructureDecoder.maxSize(structure.keySet());
+        BlockPos span = ShipStructureDecoder.maxSize(structure.blocks().keySet());
         double w = span.getX() + 1;
         double h = span.getY() + 1;
         double d = span.getZ() + 1;
@@ -120,16 +126,35 @@ public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlo
         poseStack.scale((float) scale, (float) scale, (float) scale);
         poseStack.translate(-w / 2.0, -h / 2.0, -d / 2.0);
 
-        for (Map.Entry<BlockPos, BlockState> entry : structure.entrySet()) {
+        for (Map.Entry<BlockPos, BlockState> entry : structure.blocks().entrySet()) {
             BlockState state = entry.getValue();
             BlockPos pos = entry.getKey();
+            BlockState material = structure.materials().get(pos);
             poseStack.pushPose();
             poseStack.translate(pos.getX(), pos.getY(), pos.getZ());
             if (state.getRenderShape() == RenderShape.MODEL) {
-                dispatcher.renderBatched(
-                    state, pos, view, poseStack,
-                    bufferSource.getBuffer(ItemBlockRenderTypes.getRenderType(state, false)),
-                    true, random
+                // The output buffer uses an entity sheet. It is not a chunk layer:
+                // passing it as the quad filter can discard the entire copycat fill.
+                RenderType renderType = ItemBlockRenderTypes.getRenderType(
+                    material != null ? material : state, false);
+                var model = dispatcher.getBlockModel(state);
+                ModelData modelData = view.getModelData(pos);
+                if (material != null) {
+                    modelData = model.getModelData(view, pos, state, modelData);
+                }
+                dispatcher.getModelRenderer().tesselateBlock(
+                    view,
+                    model,
+                    state,
+                    pos,
+                    poseStack,
+                    bufferSource.getBuffer(renderType),
+                    true,
+                    random,
+                    state.getSeed(pos),
+                    OverlayTexture.NO_OVERLAY,
+                    modelData,
+                    null
                 );
             } else if (state.getRenderShape() == RenderShape.ENTITYBLOCK_ANIMATED) {
                 dispatcher.renderSingleBlock(state, poseStack, bufferSource, packedLight, packedOverlay);
@@ -151,10 +176,11 @@ public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlo
      * Read-only view of the decoded structure in plot-local coordinates. Block
      * lookups fall through to the map (air outside), light comes from the packed
      * light of the bottle's world position, and biome tinting uses the bottle's
-     * real coordinates.
+     * real coordinates. Copycat materials are exposed as NeoForge model data so
+     * Create's wrapper models bake the fill onto the panel/step shape.
      */
     private record StructureView(
-        Map<BlockPos, BlockState> blocks,
+        DecodedStructure structure,
         Level level,
         BlockPos bottlePos,
         int packedLight
@@ -162,7 +188,7 @@ public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlo
 
         @Override
         public BlockState getBlockState(BlockPos pos) {
-            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            return structure.blocks().getOrDefault(pos, Blocks.AIR.defaultBlockState());
         }
 
         @Override
@@ -173,6 +199,15 @@ public class ShipInBottleRenderer implements BlockEntityRenderer<ShipInBottleBlo
         @Override
         public BlockEntity getBlockEntity(BlockPos pos) {
             return null;
+        }
+
+        @Override
+        public ModelData getModelData(BlockPos pos) {
+            BlockState material = structure.materials().get(pos);
+            if (material == null) return ModelData.EMPTY;
+            return ModelData.builder()
+                .with(CopycatModel.MATERIAL_PROPERTY, material)
+                .build();
         }
 
         @Override
