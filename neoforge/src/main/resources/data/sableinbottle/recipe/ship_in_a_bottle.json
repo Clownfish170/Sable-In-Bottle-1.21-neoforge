@@ -1,11 +1,11 @@
 {
   "type": "minecraft:crafting_shaped",
   "category": "misc",
-  "pattern": [" B ", "GPG", "GGG"],
+  "pattern": ["WWW", "GPG", "GGG"],
   "key": {
-    "B": { "tag": "minecraft:wooden_buttons" },
+    "W": { "tag": "minecraft:planks" },
     "G": { "item": "minecraft:glass" },
-    "P": { "item": "simulated:gyroscopic_mechanism" }
+    "P": { "item": "minecraft:ender_pearl" }
   },
   "result": { "id": "sableinbottle:ship_in_a_bottle", "count": 1 }
 }

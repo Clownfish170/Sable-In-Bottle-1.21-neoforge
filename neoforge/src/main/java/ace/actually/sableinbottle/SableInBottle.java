@@ -9,6 +9,7 @@ public class SableInBottle {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     public static void init() {
+        BottleConfig.load();
         LOGGER.info("SableInBottle initializing with Sable + Create: Aeronautics");
     }
 

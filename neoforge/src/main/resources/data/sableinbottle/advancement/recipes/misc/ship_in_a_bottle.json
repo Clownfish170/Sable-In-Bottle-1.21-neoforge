@@ -1,15 +1,15 @@
 {
   "parent": "minecraft:recipes/root",
   "criteria": {
-    "has_mechanism": {
+    "has_ender_pearl": {
       "trigger": "minecraft:inventory_changed",
-      "conditions": { "items": [{ "items": "simulated:gyroscopic_mechanism" }] }
+      "conditions": { "items": [{ "items": "minecraft:ender_pearl" }] }
     },
     "has_the_recipe": {
       "trigger": "minecraft:recipe_unlocked",
       "conditions": { "recipe": "sableinbottle:ship_in_a_bottle" }
     }
   },
-  "requirements": [["has_mechanism", "has_the_recipe"]],
+  "requirements": [["has_ender_pearl", "has_the_recipe"]],
   "rewards": { "recipes": ["sableinbottle:ship_in_a_bottle"] }
 }

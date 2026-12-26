@@ -1,5 +1,6 @@
 package ace.actually.sableinbottle.item;
 
+import ace.actually.sableinbottle.CaptureCooldown;
 import ace.actually.sableinbottle.ModBlocks;
 import ace.actually.sableinbottle.ship.ReleaseGuard;
 import ace.actually.sableinbottle.blocks.ShipInBottleBlock;
@@ -64,6 +65,7 @@ public class ShipInABottleItem extends Item {
 
         boolean pointingAtShip = getSubLevel(level, context.getClickedPos()) != null;
         if (pointingAtShip && !hasShip) {
+            if (CaptureCooldown.active(player)) return InteractionResult.FAIL;
             return captureShip(stack, level, player, context.getClickedPos());
         }
         if (hasShip && !player.isShiftKeyDown()) {
@@ -203,6 +205,8 @@ public class ShipInABottleItem extends Item {
         });
 
         stack.remove(DataComponents.CUSTOM_DATA);
+        // Only capture is blocked. The player can still place a bottle or release another ship.
+        CaptureCooldown.start(player);
         player.sendSystemMessage(Component.translatable("text.sableinbottle.ship_released"));
         return InteractionResult.SUCCESS;
     }

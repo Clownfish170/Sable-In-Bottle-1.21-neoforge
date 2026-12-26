@@ -4,8 +4,6 @@ import ace.actually.sableinbottle.ModItems;
 import ace.actually.sableinbottle.ship.ShipStructureDecoder;
 import ace.actually.sableinbottle.ship.ShipStructureDecoder.DecodedStructure;
 import ace.actually.sableinbottle.SableInBottle;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -49,8 +47,6 @@ public class ShipInBottlePonder {
     /** Last hovered bottle stack, kept fresh by the tooltip callback registered on client setup. */
     public static ItemStack lastHoveredBottle = ItemStack.EMPTY;
 
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-
     /**
      * Upper bound of a structure the scene can preview, loaded lazily from
      * {@code config/sableinbottle.json} so oversized ships can be allowed without a rebuild.
@@ -61,16 +57,6 @@ public class ShipInBottlePonder {
         try {
             Path file = Minecraft.getInstance().gameDirectory.toPath()
                 .resolve("config").resolve("sableinbottle.json");
-            if (!Files.exists(file)) {
-                JsonObject json = new JsonObject();
-                JsonArray size = new JsonArray();
-                size.add(maxSize[0]);
-                size.add(maxSize[1]);
-                size.add(maxSize[2]);
-                json.add("max_structure_size", size);
-                Files.createDirectories(file.getParent());
-                Files.writeString(file, GSON.toJson(json) + System.lineSeparator());
-            }
             JsonObject json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
             if (json.has("max_structure_size")) {
                 JsonArray size = json.getAsJsonArray("max_structure_size");

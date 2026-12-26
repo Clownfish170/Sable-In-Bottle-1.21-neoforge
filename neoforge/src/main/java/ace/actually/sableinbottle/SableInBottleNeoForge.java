@@ -8,6 +8,7 @@ import net.neoforged.fml.common.Mod;
 public class SableInBottleNeoForge {
     public SableInBottleNeoForge(IEventBus modEventBus) {
         SableInBottle.init();
+        CaptureCooldown.register(modEventBus);
 
         ModBlocks.BLOCKS.register(modEventBus);
         ModBlockEntities.BLOCK_ENTITY_TYPES.register(modEventBus);
